@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import type { TaskCategory } from "./types.js";
+import type { SessionSource } from "./sessions/types.js";
+import { runSessions } from "./commands/sessions.js";
+import { runExport, type ExportFormat } from "./commands/export.js";
 import { runMine } from "./commands/mine.js";
 import { runInit } from "./commands/init.js";
 import { runAudit } from "./commands/audit.js";
@@ -15,40 +18,41 @@ import { runSubmit } from "./commands/submit.js";
 import { runInstallSkill } from "./commands/install-skill.js";
 import { c, printFail } from "./utils/format.js";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 
 function printHelp(): void {
   console.log(`
-${c.bold("evalkit")} ${c.dim(`v${VERSION}`)} — Turn real-world bugs & AI agent failure states into verifiable eval environments.
+${c.bold("evalkit")} ${c.dim(`v${VERSION}`)} — Export your coding agent sessions as verifiable RL environments.
 
 ${c.bold("USAGE")}
   evalkit <command> [options]
 
-${c.bold("COMMANDS")}
+${c.bold("CORE WORKFLOW")}
+  ${c.cyan("sessions")}       Discover recent Claude Code, Codex, and Antigravity sessions
+  ${c.cyan("export")}         Export a session (or bundle) as an evalkit, Harbor, or verifiers RL environment
+  ${c.cyan("audit")}          Scan an environment for secrets, PII, git-history leaks, and prompt leaks
+  ${c.cyan("verify")}         Prove determinism offline (base fails, gold passes 3/3 under --network=none)
+  ${c.cyan("bench")}          Replay & benchmark coding agents (claude, codex, gemini, custom) against an environment
+
+${c.bold("ADDITIONAL COMMANDS")}
   ${c.cyan("install-skill")}  Install the universal Agent Skill (Antigravity, Claude Code, Cursor, Codex)
   ${c.cyan("mine")}           Scan git history to rank high-signal bugfix/feature commits
-  ${c.cyan("init")}           Snapshot a git commit range into a clean, isolated eval bundle
-  ${c.cyan("audit")}          Scan a bundle for secrets, PII, git-history leaks, and prompt leaks
-  ${c.cyan("verify")}         Run deterministic base-fail + 3x gold-pass verification (Docker offline or local)
-  ${c.cyan("bench")}          Benchmark coding agents (claude, codex, gemini, custom) on a bundle
-  ${c.cyan("estimate")}       Compute Signal Score (0–100), Tier, and indicative market value range
+  ${c.cyan("init")}           Snapshot a git commit range directly into an evalkit bundle
   ${c.cyan("pack")}           Validate, attest IP ownership, generate blind scorecard (card.json) + .tar.gz
-  ${c.cyan("leaderboard")}    Generate the interactive Frontier Breakers & Blind Trace Board
-  ${c.cyan("publish")}        Publish a strict blind trace trophy (zero code/prompts) to the live board
-  ${c.cyan("bounties")}       List active Open Frontier Challenges & funded buyer bounties
-  ${c.cyan("submit")}         Submit a blind scorecard (or full bundle) to the Private Vault or GitHub
+  ${c.cyan("estimate")}       Compute Signal Score (0–100) and environment quality tier
+  ${c.cyan("publish")}        Publish a strict blind scorecard (zero code/prompts) to a board or Gist
+  ${c.cyan("leaderboard")}    Generate a static interactive HTML/JSON board from local bundles
+  ${c.cyan("bounties")}       List open environment challenges & bounties
+  ${c.cyan("submit")}         Submit a blind scorecard or packed archive to a vault endpoint
 
 ${c.bold("EXAMPLES")}
-  evalkit install-skill --target auto
-  evalkit mine --repo ./my-indie-app --top 5
-  evalkit init --repo ./my-indie-app --from HEAD~1 --to HEAD --out ./evals/webhook-race
-  evalkit audit ./evals/webhook-race
-  evalkit verify ./evals/webhook-race --runs 3
-  evalkit bench ./evals/webhook-race --agents claude,codex,gemini --trials 3
-  evalkit estimate ./evals/webhook-race
-  evalkit pack ./evals/webhook-race --attest-ip --license private-vault
-  evalkit publish ./evals/webhook-race --board
-  evalkit leaderboard ./examples --out ./docs
+  evalkit sessions
+  evalkit export                                                # latest session -> evalkit RL env
+  evalkit export --format harbor                                # latest session -> Harbor task
+  evalkit export ./evals/my-task --format verifiers             # bundle -> Prime Intellect verifiers pkg
+  evalkit audit ./evals/my-task --strict
+  evalkit verify ./evals/my-task --runs 3
+  evalkit bench ./evals/my-task --agents claude,codex,gemini --trials 3
 
 Run ${c.dim("evalkit <command> --help")} for command-specific flags.
 `);
@@ -75,6 +79,116 @@ async function main(): Promise<void> {
     let exitCode = 0;
 
     switch (cmd) {
+      case "sessions": {
+        const { values, positionals } = parseArgs({
+          args: subArgs,
+          allowPositionals: true,
+          options: {
+            repo: { type: "string", short: "r" },
+            source: { type: "string", short: "s", default: "all" },
+            limit: { type: "string", default: "12" },
+            json: { type: "boolean", default: false },
+            help: { type: "boolean", short: "h", default: false },
+          },
+        });
+        if (values.help) {
+          console.log(
+            "Usage: evalkit sessions [repo-path] [--source all|claude|codex|antigravity] [--limit 12] [--json]"
+          );
+          process.exitCode = 0;
+          return;
+        }
+        const validSources: Array<SessionSource | "all"> = [
+          "all",
+          "claude",
+          "codex",
+          "antigravity",
+          "generic",
+        ];
+        const source = validSources.includes(values.source as SessionSource | "all")
+          ? (values.source as SessionSource | "all")
+          : "all";
+        exitCode = runSessions({
+          repo: values.repo ?? positionals[0],
+          source,
+          limit: Number.parseInt(values.limit, 10) || 12,
+          json: values.json,
+        });
+        break;
+      }
+
+      case "export": {
+        const { values, positionals } = parseArgs({
+          args: subArgs,
+          allowPositionals: true,
+          options: {
+            session: { type: "string" },
+            source: { type: "string", short: "s", default: "all" },
+            repo: { type: "string", short: "r" },
+            from: { type: "string" },
+            to: { type: "string" },
+            out: { type: "string", short: "o" },
+            id: { type: "string" },
+            category: { type: "string", default: "bugfix" },
+            format: { type: "string", default: "evalkit" },
+            "no-extract-tests": { type: "boolean", default: false },
+            force: { type: "boolean", short: "f", default: false },
+            json: { type: "boolean", default: false },
+            help: { type: "boolean", short: "h", default: false },
+          },
+        });
+        if (values.help) {
+          console.log(
+            "Usage: evalkit export [session-file|bundle-dir] [--session <id-prefix>] [--source all|claude|codex|antigravity] [--repo <path>] [--from <ref>] [--to <ref|working-tree>] [--format evalkit|harbor|verifiers] [--out <dir>] [--id <slug>] [--category bugfix|feature|refactor|migration|perf] [--no-extract-tests] [--force] [--json]"
+          );
+          process.exitCode = 0;
+          return;
+        }
+        const validCategories: TaskCategory[] = [
+          "bugfix",
+          "feature",
+          "refactor",
+          "migration",
+          "perf",
+        ];
+        const category = validCategories.includes(values.category as TaskCategory)
+          ? (values.category as TaskCategory)
+          : "bugfix";
+        const validSources: Array<SessionSource | "all"> = [
+          "all",
+          "claude",
+          "codex",
+          "antigravity",
+          "generic",
+        ];
+        const source = validSources.includes(values.source as SessionSource | "all")
+          ? (values.source as SessionSource | "all")
+          : "all";
+        const validFormats: ExportFormat[] = ["evalkit", "harbor", "verifiers"];
+        if (!validFormats.includes(values.format as ExportFormat)) {
+          throw new Error(
+            `Unsupported --format "${values.format}". Choose one of: evalkit, harbor, verifiers.`
+          );
+        }
+
+        exitCode = runExport({
+          target: positionals[0],
+          sessionPrefix: values.session,
+          source,
+          repo: values.repo,
+          from: values.from,
+          to: values.to,
+          out: values.out,
+          id: values.id,
+          category,
+          format: values.format as ExportFormat,
+          extractTests: !values["no-extract-tests"],
+          force: values.force,
+          json: values.json,
+        });
+        break;
+      }
+
       case "mine": {
         const { values, positionals } = parseArgs({
           args: subArgs,
@@ -320,7 +434,7 @@ async function main(): Promise<void> {
           allowPositionals: true,
           options: {
             out: { type: "string", short: "o", default: "./docs" },
-            title: { type: "string", default: "evalkit: Coding Agent Arena" },
+            title: { type: "string", default: "evalkit: Export Sessions as RL Environments" },
             "repo-url": { type: "string", default: "https://github.com/abhilashi/evalkit" },
             "default-agent": { type: "string" },
             "default-author": { type: "string" },

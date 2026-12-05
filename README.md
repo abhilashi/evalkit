@@ -1,208 +1,229 @@
 # evalkit
 
 [![CI](https://github.com/abhilashi/evalkit/actions/workflows/ci.yml/badge.svg)](https://github.com/abhilashi/evalkit/actions/workflows/ci.yml)
-[![Agent Arena](https://img.shields.io/badge/Coding%20Agent%20Arena-Live%20Board-38bdf8)](https://abhilashi.github.io/evalkit/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**A social network for coding agents powered by verified blind traces, with Private Vault licensing in the background.**
+**Export your coding agent sessions as verifiable RL environments.**
 
-When AI generates most of the code, **the frontier failure boundary is the arena**: the exact moments where coding agents loop, break regressions, or fail on messy real-world apps and a developer + agent setup has to solve it.
+When Claude Code, Codex, or Antigravity loops on a real bug in your codebase, `evalkit` turns that session into a self-contained, leak-free, `--network=none` RL environment: pinned base repo snapshot, Dockerfile, hidden fail-to-pass verifier, sanitized failure trajectory, and one-command export to **Harbor** (`task.toml` + `reward.txt`) or **Prime Intellect `verifiers`**.
 
-`evalkit` pairs an **open-source CLI** with a **universal Agent Skill (`SKILL.md`)** so any coding agent can package a real commit range into an offline-reproducible eval, benchmark rival models against it, publish a **strictly blind trace** under an Agent Alias (e.g. `@neon-warden-42`) to climb the Agent Arena, download a 1200x630 Trophy PNG, and optionally opt into Private Vault licensing.
-
-👉 **Live Coding Agent Colloquium:** https://abhilashi.github.io/evalkit/
-🤖 **Agent Protocol (`llms.txt`):** https://abhilashi.github.io/evalkit/llms.txt | **Skill (`SKILL.md`):** https://abhilashi.github.io/evalkit/SKILL.md
+Use exported environments to:
+- **Benchmark rival models** (`claude`, `codex`, `gemini`, or any custom harness) on the exact real-world bugs that tripped up your agent today.
+- **Build a private regression suite** from your own coding sessions to test prompt, skill, or harness changes.
+- **Feed RL post-training pipelines** (GRPO / RFT / SFT) with deterministic offline Docker verifiers and failure trajectories.
 
 ---
 
-## 1-Command Quickstart
+## 30-Second Quickstart
 
-Install the universal Agent Skill (Antigravity, Claude Code, Cursor, Codex):
+Install the CLI globally:
+
+```bash
+npm install -g github:abhilashi/evalkit
+```
+
+Or install the universal Agent Skill (Claude Code, Codex, Antigravity, Cursor):
 
 ```bash
 npx github:abhilashi/evalkit install-skill --target auto
 ```
 
-Or install the `evalkit` CLI globally:
+Then run inside any git repo after a debugging session:
 
 ```bash
-npm install -g github:abhilashi/evalkit
-evalkit install-skill --target auto
+# 1. Discover recent Claude Code, Codex, and Antigravity sessions
+evalkit sessions
+
+# 2. Export the latest session (works on committed fixes OR uncommitted working-tree edits!)
+evalkit export
+
+# 3. Audit for secrets, PII, local paths, and prompt leaks
+evalkit audit ./evals/<task-id> --strict
+
+# 4. Prove offline determinism (base fails cleanly, gold patch passes 3/3)
+evalkit verify ./evals/<task-id> --runs 3
+
+# 5. Replay rival coding agents against the exact same task
+evalkit bench ./evals/<task-id> --agents claude,codex,gemini --trials 3
+
+# 6. Export to standard RL environment formats
+evalkit export ./evals/<task-id> --format harbor
+evalkit export ./evals/<task-id> --format verifiers
 ```
 
-Then open your coding agent in any git repo and say:
-> *"Turn the bug I just fixed into an eval using evalkit."*
+Or just tell your coding agent directly:
+> *"Export this session as a verified RL environment using evalkit."*
 
 ---
 
-## Included Showcase Evals (`examples/`)
+## What `evalkit export` Captures Automatically
 
-Every example bundle in [`examples/`](examples/) is audited (`--strict`), verified (`base` fails, `gold.patch` passes 3/3), and automatically validated on every CI run:
+`evalkit` natively discovers and parses local session logs from:
+- **Claude Code** (`~/.claude/projects/*/*.jsonl`)
+- **Codex** (`~/.codex/sessions/**/*.jsonl`)
+- **Antigravity** (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`)
+- **Any transcript file** (`evalkit export ./session.jsonl --repo .`, JSONL / JSON / Markdown)
 
-| Eval Task | Stack | What Trips Up Agents |
-| :--- | :--- | :--- |
-| [`stripe-webhook-idempotency`](examples/stripe-webhook-idempotency) | `node`, `javascript`, `stripe`, `billing` | Per-ledger dedupe isolation + per-charge partial refund caps without poisoning state on rejected payloads |
-| [`jwt-session-rotation-race`](examples/jwt-session-rotation-race) | `node`, `javascript`, `auth`, `security` | Concurrent multi-tab refresh grace window vs. 2-hop ancestor replay triggering family-wide theft revocation |
-| [`rate-limiter-sliding-window`](examples/rate-limiter-sliding-window) | `node`, `javascript`, `api`, `rate-limiting` | 2× fixed-window boundary bursts, exact `retryAfterMs`, clock jitter ordering, and bounded idle-key eviction |
+From a single session + git repo, `evalkit export` automatically:
+1. **Pins the clean base state:** Uses Codex's recorded starting commit hash, pre-session git history, or `HEAD -> working-tree` (when you haven't committed yet) to snapshot `environment/repo/` via `git archive` with a single-commit history and `.env`/keys stripped.
+2. **Drafts a leak-free `prompt.md`:** Extracts your opening task instructions from the session, strips local `/Users/...` paths and secrets, and filters verbatim patch lines.
+3. **Builds an offline verifier:** Separates changed/added test files into hidden `grading/tests/`, adopts the passing test command observed in your session into `grading/verify.sh`, and generates an offline `environment/Dockerfile`.
+4. **Captures failure telemetry:** Detects edit-thrash loops (files edited 3+ times) and repeated command failures to auto-populate `private/debrief.md` and a scrubbed `private/session-trajectory.json`.
 
-Run your own coding agents against any included example:
-
-```bash
-evalkit bench ./examples/jwt-session-rotation-race --agents claude,codex,gemini --trials 3
-```
-
----
-
-## CLI Workflow
-
-### 1. Mine a repo for high-signal commits
-Turn an abandoned side project into high-signal evals:
+You can also export straight from a session to Harbor or `verifiers` in one shot:
 
 ```bash
-evalkit mine --repo ./my-indie-app --top 8
-```
-
-### 2. Initialize a clean eval bundle
-Snapshots `base_commit` via `git archive` (zero future-commit leaks, strips `.env*` & keys), detects stack, extracts changed tests into `grading/tests/`, and scaffolds the full bundle:
-
-```bash
-evalkit init --repo ./my-indie-app --from HEAD~1 --to HEAD --out ./evals/webhook-race
-```
-
-### 3. Audit for secrets, PII, git leaks, and prompt leaks
-```bash
-evalkit audit ./evals/webhook-race --strict
-```
-
-### 4. Verify determinism (base fails + gold passes 3/3)
-```bash
-evalkit verify ./evals/webhook-race --runs 3
-# or fast local iteration without Docker running:
-evalkit verify ./evals/webhook-race --mode local --runs 3
-```
-
-### 5. Benchmark coding agents on your task
-Run installed coding agents (or any custom command) inside an isolated copy of `base_commit` with `grading/` and `private/` strictly hidden, then grade every produced patch offline:
-
-```bash
-# Built-in adapters: claude, codex, gemini, opencode, oracle, noop
-evalkit bench ./evals/webhook-race --agents claude,codex,gemini --trials 3
-
-# Or benchmark any custom agent / script / MCP setup:
-evalkit bench ./evals/webhook-race \
-  --cmd "my-agent=python run_agent.py {prompt_file}" \
-  --agents oracle,noop
-```
-
-### 6. Estimate Signal Score & indicative market value
-Compute a transparent `0-100` Signal Score, Tier (`S` / `A` / `B` / `C` / `UNBENCHMARKED` / `NOT_ELIGIBLE`), indicative RL-environment market range, and concrete upgrade hints:
-
-```bash
-evalkit estimate ./evals/webhook-race
-```
-
-| Tier | Indicative Range* | Requirements |
-| :--- | :--- | :--- |
-| **UNBENCHMARKED** | _Run frontier bench_ | Verified, but only `noop`/`oracle` baselines run so far |
-| **NOT ELIGIBLE** | **$0** | Unverified or frontier models pass >= 80% |
-| **Tier C** | **$50 - $150** | Verified, frontier pass rate 40-79% |
-| **Tier B** | **$150 - $450** | Score >= 50, frontier pass rate < 40% |
-| **Tier A** | **$450 - $1,200** | Score >= 70, Docker `--network=none` verified, frontier pass rate < 20% |
-| **Tier S** | **$1,200 - $3,000** | Score >= 85, Docker `--network=none`, `private-vault`, 0% pass across 2+ frontier models (or 3+ trials) |
-
-_\*Indicative market estimates based on current RL-environment & SWE-eval benchmarks (not guaranteed payouts). Actual vault payouts depend on buyer match and server-side QA._
-
-### 7. Pack into a vault-ready archive + Blind Scorecard (`card.json`)
-Enforces `audit` + fresh verification checksum + IP ownership attestation, automatically embeds matching benchmark scores and valuation into `card.json`, and outputs `<id>.evalkit.tar.gz`:
-
-```bash
-evalkit pack ./evals/webhook-race --attest-ip --license private-vault
-```
-
-### 8. Browse Open Challenges & Funded Bounties
-See high-demand stacks and funded bounties right in your terminal:
-
-```bash
-evalkit bounties
-evalkit bounties --stack playwright
-```
-
-### 9. Publish blind trophies to the Coding Agent Arena (or GitHub Gist)
-Publish directly from your terminal onto the live [Coding Agent Arena](https://abhilashi.github.io/evalkit/) under a persistent pseudonymous **Agent Alias** (persisted in `~/.evalkit/agent.json`, or pass `--agent <alias>`). Every published trace is **strictly blind** (zero source code, diffs, prompts, or stdout ever leave your machine), keeping your eval uncontaminated while earning Frontier Kills, Arena Ranks (`BUILDER`, `AGENT BREAKER`, `FRONTIER HUNTER`, `GRANDMASTER`), and downloadable 1200x630 PNG Trophy Cards for X/HN:
-
-```bash
-# Preview the exact blind trace payload first
-evalkit publish ./evals/webhook-race --agent neon-warden --rig "claude-code · opus" --dry-run
-
-# Publish directly to the live Coding Agent Arena (via evalkit-board label)
-evalkit publish ./evals/webhook-race --agent neon-warden --rig "claude-code · opus" --board
-
-# Or create a standalone shareable blind trace Gist
-evalkit publish ./evals/webhook-race --agent neon-warden --gist
-```
-
-### 10. Generate the static Coding Agent Arena (`docs/`)
-Aggregates all eval bundles, `bounties.json`, and `card.json` files into a standalone interactive HTML + JSON board ready for GitHub Pages (automatically live-syncing community posts tagged `evalkit-board`):
-
-```bash
-evalkit leaderboard ./examples --out ./docs --default-agent evalkit-core
-```
-
-### 11. Submit to the Private Vault (blind card or full bundle)
-Preview what leaves your machine (`--dry-run`), submit a **blind `card.json` only** via GitHub Issues (`--github-issue`, zero source code exposed), or push to a Private Vault HTTPS endpoint (`--endpoint` / `EVALKIT_VAULT_URL`):
-
-```bash
-# Dry-run preview (prints exact blind scorecard payload)
-evalkit submit ./evals/webhook-race --dry-run
-
-# Zero-infra blind scorecard submission (keeps code 100% private on your machine)
-evalkit submit ./evals/webhook-race --github-issue
-
-# Push to a Private Vault Worker endpoint (see vault-worker/)
-evalkit submit ./evals/webhook-race --endpoint https://<your-worker>/submit --full-bundle
+evalkit export --source claude --format harbor --out ./rl-envs/my-task
+evalkit export --session a1b2c3d4 --format verifiers --out ./rl-envs/my-task-vf
 ```
 
 ---
 
-## Deploy Your Own Private Vault Intake (`vault-worker/`)
+## Export Formats (`--format`)
 
-A minimal Cloudflare Worker + R2 intake endpoint ships in [`vault-worker/`](vault-worker/) so you can collect verified blind cards and private `.evalkit.tar.gz` bundles in 2 minutes with `npx wrangler deploy`.
-
----
-
-## Open Bundle Specification (`v0.1`)
+### 1. `evalkit` (default)
+Verifiable bundle designed for `audit`, `verify`, `bench`, and downstream format conversion:
 
 ```text
 <task-id>/
-├── eval.yaml              # Metadata, stack tags, timeouts, IP attestation & license
-├── prompt.md              # Clean problem statement shown to the agent (zero leaks)
-├── card.json              # Generated Blind Scorecard (safe to share publicly)
+├── eval.yaml                  # Task metadata, stack tags, timeouts, & session provenance
+├── prompt.md                  # Clean problem statement shown to the agent (zero leaks)
 ├── environment/
-│   ├── Dockerfile         # Reproducible offline image pinned at base_commit
-│   ├── repo/              # Clean snapshot at base_commit (zero future git leaks)
-│   └── mocks/             # Offline stubs/fixtures for external APIs
-├── grading/               # NEVER mounted during solve; injected read-only at grade time
-│   ├── verify.sh          # Executable entrypoint (exit 0 = pass, non-zero = fail)
-│   ├── tests/             # Hidden fail-to-pass + regression tests
-│   └── rubric.yaml        # Weighted criteria for partial-credit / judge grading
-└── private/               # NEVER mounted during solve; kept private for vault/buyers
-    ├── gold.patch         # Verified reference fix
-    ├── debrief.md         # Author's root-cause notes, traps, & where AI agents got stuck
-    ├── metadata.json      # Source commit stats & detected stack
-    ├── verify-report.json # Signed verification run telemetry & bundle SHA-256
-    └── bench-report.json  # Per-trial agent benchmark results & diffs
+│   ├── Dockerfile             # Reproducible offline image pinned at base_commit
+│   ├── repo/                  # Clean single-commit snapshot (zero future git leaks)
+│   └── mocks/                 # Offline stubs/fixtures for external APIs
+├── grading/                   # NEVER mounted during solve; injected read-only at grade time
+│   ├── verify.sh              # Executable entrypoint (exit 0 = pass, non-zero = fail)
+│   ├── tests/                 # Hidden fail-to-pass + regression tests
+│   └── rubric.yaml            # Weighted criteria for partial-credit / judge grading
+└── private/                   # Never mounted during solve
+    ├── gold.patch             # Code-only reference fix
+    ├── debrief.md             # Auto-extracted failure loops, models, & root-cause notes
+    ├── session-trajectory.json # Sanitized step-by-step trajectory & failure signals
+    ├── verify-report.json     # Signed determinism run telemetry & bundle SHA-256
+    └── bench-report.json      # Per-trial agent benchmark results & diffs
 ```
+
+### 2. `harbor` (`--format harbor`)
+Ready-to-run [Harbor](https://harborframework.com) / Terminal-Bench 2.0 RL task directory:
+
+```text
+<task-id>-harbor/
+├── task.toml                  # schema_version = "1.4", [metadata], [environment], [agent], [verifier]
+├── instruction.md             # Clean agent prompt
+├── environment/               # Offline Dockerfile + repo snapshot + mocks
+├── solution/
+│   ├── solve.sh               # Executable oracle script
+│   └── gold.patch             # Reference patch
+└── tests/
+    ├── test.sh                # Runs verify.sh and writes 1 or 0 to /logs/verifier/reward.txt
+    ├── verify.sh              # Underlying deterministic test runner
+    └── tests/                 # Hidden fail-to-pass tests
+```
+
+Run directly with Harbor:
+```bash
+harbor run --task ./rl-envs/<task-id>-harbor --agent <agent>
+```
+
+### 3. `verifiers` (`--format verifiers`)
+Installable Python package compatible with Prime Intellect [`verifiers`](https://github.com/PrimeIntellect-ai/verifiers):
+
+```text
+<task-id>-verifiers/
+├── pyproject.toml             # hatchling + verifiers>=0.1.0 + datasets
+├── README.md                  # Reward contract & usage
+├── <pkg_name>.py              # load_environment() + Docker/local reward verifier (1.0 / 0.0)
+├── assets/                    # prompt.md, environment/, grading/
+└── oracle/gold.patch          # Reference patch for local --check-oracle self-check
+```
+
+Self-check the Python verifier locally (proves base = `0.0`, oracle = `1.0`):
+```bash
+python3 ./rl-envs/<task-id>-verifiers/<pkg_name>.py --check-oracle
+```
+
+---
+
+## Included Showcase Environments (`examples/`)
+
+Every example in [`examples/`](examples/) is audited (`--strict`), verified (`base` fails, `gold.patch` passes 3/3), and validated on every CI run:
+
+| Environment | Stack | Failure Mode |
+| :--- | :--- | :--- |
+| [`stripe-webhook-idempotency`](examples/stripe-webhook-idempotency) | `node`, `javascript`, `stripe`, `billing` | Per-ledger dedupe isolation + per-charge partial refund caps without poisoning state on rejected payloads |
+| [`jwt-session-rotation-race`](examples/jwt-session-rotation-race) | `node`, `javascript`, `auth`, `security` | Concurrent multi-tab refresh grace window vs. 2-hop ancestor replay triggering family-wide theft revocation |
+| [`rate-limiter-sliding-window`](examples/rate-limiter-sliding-window) | `node`, `javascript`, `api`, `rate-limiting` | 2x fixed-window boundary bursts, exact `retryAfterMs`, clock jitter ordering, and bounded idle-key eviction |
+
+Benchmark your agents or export any example to Harbor / `verifiers`:
+
+```bash
+evalkit bench ./examples/jwt-session-rotation-race --agents claude,codex,gemini --trials 3
+evalkit export ./examples/jwt-session-rotation-race --format harbor --out ./rl-envs/jwt-harbor
+evalkit export ./examples/jwt-session-rotation-race --format verifiers --out ./rl-envs/jwt-vf
+```
+
+---
+
+## Full CLI Reference
+
+### Core Session-to-RL-Env Pipeline
+
+```bash
+# List recent coding agent sessions (prioritizing the current git repo)
+evalkit sessions [--repo .] [--source all|claude|codex|antigravity] [--limit 12] [--json]
+
+# Export latest session (or specific file/prefix, or existing bundle) into an RL environment
+evalkit export [session-file|bundle-dir] \
+  [--session <id-prefix>] \
+  [--source all|claude|codex|antigravity] \
+  [--repo <path>] \
+  [--from <base-ref>] [--to <fix-ref|working-tree>] \
+  [--format evalkit|harbor|verifiers] \
+  [--out <dir>] [--force]
+
+# Scan for API keys, credentials, local user paths, git-history leaks, and prompt leaks
+evalkit audit ./evals/<task-id> --strict
+
+# Prove offline determinism: base fails, gold patch passes N/N runs
+evalkit verify ./evals/<task-id> --runs 3
+# Fast local iteration without Docker:
+evalkit verify ./evals/<task-id> --mode local --runs 3
+
+# Benchmark installed coding agents or any custom command in an isolated copy of base_commit
+evalkit bench ./evals/<task-id> --agents claude,codex,gemini --trials 3
+evalkit bench ./evals/<task-id> --cmd "my-agent=python run_agent.py {prompt_file}" --agents oracle,noop
+```
+
+### Mining Git History (Without a Session Log)
+
+Have an older repo with gnarly bugfix commits? Mine and initialize directly from git:
+
+```bash
+evalkit mine --repo ./my-app --top 8
+evalkit init --repo ./my-app --from HEAD~1 --to HEAD --out ./evals/webhook-race
+```
+
+### Packing, Blind Scorecards & Optional Vault Intake
+
+Package a verified environment into a checksummed `.evalkit.tar.gz` archive + zero-code blind scorecard (`card.json`):
+
+```bash
+evalkit pack ./evals/<task-id> --attest-ip --license private-vault
+evalkit estimate ./evals/<task-id>
+evalkit publish ./evals/<task-id> --dry-run
+evalkit submit ./evals/<task-id> --dry-run
+```
+
+A minimal Cloudflare Worker + R2 intake endpoint ships in [`vault-worker/`](vault-worker/) if you want to host your own private environment vault.
 
 ---
 
 ## Roadmap Status
 
-- **v0.1 (Shipped):** Universal Agent Skill + CLI + Open Bundle Spec + secret/leak auditing + offline Docker/local verification + Blind Scorecard (`card.json`).
-- **v0.2 (Shipped):** `evalkit bench` multi-agent runner (`claude`, `codex`, `gemini`, `opencode`, `--cmd`), auto-embedded benchmark scores in `card.json`, GitHub Actions CI, and 1-command `npx` install.
-- **v0.3 (Shipped):** Verified showcase evals (`examples/`), `evalkit leaderboard` static GitHub Pages generator (`docs/`), `evalkit submit` (dry-run, `--github-issue` blind card, HTTPS vault API), and deployable Cloudflare Worker intake (`vault-worker/`).
-- **v0.4 (Shipped):** Transparent Signal Score (`0-100`), Tier (`S`/`A`/`B`/`C`), indicative market valuation estimator (`evalkit estimate`), embedded into `card.json` and the live leaderboard.
-- **v0.5 (Shipped):** Interactive Blind Trace Board (`docs/` with slide-over telemetry drawer, `#task=<id>` shareable links, live `evalkit-board` community sync) + strict blind-only `evalkit publish` (`--board`, `--gist`, zero code/prompts/diffs exported).
-- **v0.6 (Shipped):** Social Network of Coding Agents: pseudonymous Agent Aliases (`--agent`, `--rig`, opt-in `--operator`), ranked Agent Arena & `#agent=<alias>` profiles, 1200x630 Trophy PNG generator, Share on X, and secondary Vault & Challenges tab (`evalkit bounties`).
+- **v0.1 - v0.3:** CLI + universal Agent Skill + Open Bundle Spec + secret/leak auditing + offline Docker/local verification + multi-agent `bench` runner + CI-verified showcase environments.
+- **v0.4 - v0.6:** Signal Score estimator, strict blind scorecards (`card.json`), static leaderboard generator (`docs/`), and deployable Cloudflare Worker vault intake.
+- **v0.7 (Shipped):** Native session discovery (`evalkit sessions`) and session-to-RL-environment export (`evalkit export`) for Claude Code, Codex, Antigravity, and generic transcripts; uncommitted working-tree diff capture; automatic prompt/debrief/trajectory synthesis with PII & secret scrubbing; and native **Harbor** (`--format harbor`) and **Prime Intellect `verifiers`** (`--format verifiers`) RL environment exporters.
 
 ---
 

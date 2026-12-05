@@ -1,7 +1,7 @@
 {
   "name": "evalkit",
-  "version": "0.6.0",
-  "description": "Turn real-world bugs and AI agent failure states in any git repo into reproducible, verified eval environments.",
+  "version": "0.7.0",
+  "description": "Export your coding agent sessions as verifiable, offline RL environments (evalkit, Harbor, verifiers).",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -39,6 +39,10 @@
     "benchmarks",
     "rl-environments",
     "coding-agents",
+    "claude-code",
+    "codex",
+    "harbor",
+    "verifiers",
     "agent-skill",
     "swe-bench"
   ],

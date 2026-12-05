@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import YAML from "yaml";
@@ -23,6 +24,37 @@ export function assertGitRepo(repoDir: string): string {
     throw new Error(`Not a git repository: ${repoDir}\n${res.stderr.trim()}`);
   }
   return res.stdout.trim();
+}
+
+export function tryFindGitRepo(dir: string): string | null {
+  if (!fs.existsSync(dir)) return null;
+  const stat = fs.statSync(dir);
+  const cwd = stat.isDirectory() ? dir : path.dirname(dir);
+  const res = execSyncSafe("git", ["rev-parse", "--show-toplevel"], { cwd });
+  return res.exitCode === 0 ? res.stdout.trim() : null;
+}
+
+export function hasWorkingTreeChanges(repoDir: string): boolean {
+  const res = execSyncSafe("git", ["status", "--porcelain"], { cwd: repoDir });
+  return res.exitCode === 0 && res.stdout.trim().length > 0;
+}
+
+export function findCommitBeforeTimestamp(repoDir: string, isoTimestamp: string): string | null {
+  const res = execSyncSafe("git", ["rev-list", "-n", "1", `--before=${isoTimestamp}`, "HEAD"], {
+    cwd: repoDir,
+  });
+  const sha = res.exitCode === 0 ? res.stdout.trim() : "";
+  return sha.length >= 7 ? sha : null;
+}
+
+function isSensitiveFilePath(relPath: string): boolean {
+  const base = path.basename(relPath);
+  return (
+    (/^\.env(\..+)?$/i.test(base) && !/^\.env\.(example|sample|template)$/i.test(base)) ||
+    /\.(pem|key|p12|pfx)$/i.test(base) ||
+    base === ".npmrc" ||
+    base === ".pypirc"
+  );
 }
 
 export function resolveCommit(repoDir: string, ref: string): string {
@@ -119,6 +151,97 @@ export function getDiffBetween(
 }
 
 /**
+ * Computes a clean unified diff between `baseRef` and the current working tree
+ * (including untracked non-ignored files) using a temporary GIT_INDEX_FILE so
+ * the user's real git index is never modified.
+ */
+export function getWorkingTreeDiff(
+  repoDir: string,
+  baseRef: string,
+  excludeLockfiles = true
+): DiffSummary {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "evalkit-idx-"));
+  const tmpIndex = path.join(tmpDir, "index");
+  const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+
+  try {
+    const readTree = execSyncSafe("git", ["read-tree", baseRef], { cwd: repoDir, env });
+    if (readTree.exitCode !== 0) {
+      throw new Error(`git read-tree failed: ${readTree.stderr}`);
+    }
+
+    const addAll = execSyncSafe("git", ["add", "-A"], { cwd: repoDir, env });
+    if (addAll.exitCode !== 0) {
+      throw new Error(`git add -A (temp index) failed: ${addAll.stderr}`);
+    }
+
+    const numstatRes = execSyncSafe("git", ["diff", "--cached", "--numstat", baseRef], {
+      cwd: repoDir,
+      env,
+    });
+    if (numstatRes.exitCode !== 0) {
+      throw new Error(`git diff --cached --numstat failed: ${numstatRes.stderr}`);
+    }
+
+    const allFiles: string[] = [];
+    const testFiles: string[] = [];
+    const codeFiles: string[] = [];
+    let insertions = 0;
+    let deletions = 0;
+
+    for (const line of numstatRes.stdout.split("\n")) {
+      if (!line.trim()) continue;
+      const parts = line.split("\t");
+      if (parts.length < 3) continue;
+      const ins = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
+      const del = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
+      const filePath = parts.slice(2).join("\t");
+
+      if (excludeLockfiles && LOCKFILE_RE.test(filePath)) continue;
+      if (isSensitiveFilePath(filePath)) continue;
+
+      allFiles.push(filePath);
+      insertions += ins;
+      deletions += del;
+
+      if (TEST_FILE_RE.test(filePath)) {
+        testFiles.push(filePath);
+      } else {
+        codeFiles.push(filePath);
+      }
+    }
+
+    const fullPatchRes =
+      allFiles.length > 0
+        ? execSyncSafe("git", ["diff", "--cached", "--binary", baseRef, "--", ...allFiles], {
+            cwd: repoDir,
+            env,
+          })
+        : { exitCode: 0, stdout: "", stderr: "", durationMs: 0, timedOut: false };
+
+    const codePatchRes =
+      codeFiles.length > 0
+        ? execSyncSafe("git", ["diff", "--cached", "--binary", baseRef, "--", ...codeFiles], {
+            cwd: repoDir,
+            env,
+          })
+        : { exitCode: 0, stdout: "", stderr: "", durationMs: 0, timedOut: false };
+
+    return {
+      patch: fullPatchRes.stdout,
+      codePatch: codePatchRes.stdout,
+      testFiles,
+      codeFiles,
+      filesChanged: allFiles.length,
+      insertions,
+      deletions,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Exports a clean snapshot of `baseRef` using `git archive` so NO future commits
  * or deleted historical secrets leak into the eval environment.
  */
@@ -197,6 +320,11 @@ export function extractFileAtCommit(
   ref: string,
   relPath: string
 ): Buffer | null {
+  if (ref === "working-tree") {
+    const abs = path.join(repoDir, relPath);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+    return fs.readFileSync(abs);
+  }
   const res = execSyncSafe("git", ["show", `${ref}:${relPath}`], { cwd: repoDir });
   if (res.exitCode !== 0) return null;
   return Buffer.from(res.stdout, "utf8");

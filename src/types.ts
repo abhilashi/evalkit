@@ -16,6 +16,16 @@ export interface EvalConfig {
     insertions: number;
     deletions: number;
   };
+  session?: {
+    source: string;
+    session_id: string;
+    models: string[];
+    turns: number;
+    tool_calls: number;
+    failed_tool_calls: number;
+    detected_test_command?: string;
+    captured_from_session: boolean;
+  };
   timeouts: {
     solve_sec: number;
     verify_sec: number;

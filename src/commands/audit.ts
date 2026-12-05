@@ -103,7 +103,7 @@ export function auditBundle(bundleDir: string): AuditReport {
         message: `Snapshot repo contains ${commitCount} commits — squash to a single snapshot commit to avoid leaking future commits or historical secrets`,
       });
     }
-    if (parsedConfig?.source?.fix_commit) {
+    if (parsedConfig?.source?.fix_commit && parsedConfig.source.fix_commit !== "working-tree") {
       const fixCheck = execSyncSafe(
         "git",
         ["cat-file", "-e", `${parsedConfig.source.fix_commit}^{commit}`],

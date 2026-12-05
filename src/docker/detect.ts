@@ -237,8 +237,10 @@ CMD ["/bin/bash"]
 
 export function generateVerifyScript(
   stack: StackDetection,
-  extractedTestFiles: string[]
+  extractedTestFiles: string[],
+  testCommandOverride?: string
 ): string {
+  const testCommand = testCommandOverride?.trim() || stack.defaultTestCommand;
   const copyExtractedBlock =
     extractedTestFiles.length > 0
       ? `# Copy hidden fail-to-pass tests into workspace at grading time
@@ -268,6 +270,6 @@ cd "$WORKSPACE_DIR"
 
 ${copyExtractedBlock}
 # Run deterministic verification suite
-${stack.defaultTestCommand}
+${testCommand}
 `;
 }
