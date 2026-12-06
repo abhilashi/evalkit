@@ -14,6 +14,7 @@ export interface VerifyOptions {
   timeoutSec?: number;
   keepImage: boolean;
   json: boolean;
+  silent?: boolean;
 }
 
 function readEvalConfig(bundleDir: string): EvalConfig {
@@ -310,7 +311,9 @@ export function runVerify(options: VerifyOptions): number {
     }
   }
 
-  if (!options.json) {
+  const quiet = options.json || Boolean(options.silent);
+
+  if (!quiet) {
     printHeader(`Verifying eval bundle: ${config.id} (${chosenSandbox})`);
     if (chosenSandbox === "local") {
       printWarn(
@@ -321,11 +324,15 @@ export function runVerify(options: VerifyOptions): number {
 
   const report =
     chosenSandbox === "docker-offline"
-      ? verifyInDockerOffline(bundleDir, config, runs, timeoutMs, options.keepImage, options.json)
-      : verifyInLocalSandbox(bundleDir, config, runs, timeoutMs, options.json);
+      ? verifyInDockerOffline(bundleDir, config, runs, timeoutMs, options.keepImage, quiet)
+      : verifyInLocalSandbox(bundleDir, config, runs, timeoutMs, quiet);
 
   const reportPath = path.join(bundleDir, "private", "verify-report.json");
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf8");
+
+  if (options.silent) {
+    return report.passed ? 0 : 1;
+  }
 
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));

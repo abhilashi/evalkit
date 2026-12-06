@@ -10,14 +10,12 @@ Export a real Claude Code, Codex, or Antigravity debugging session into an isola
 - Open Challenges (JSON): https://abhilashi.github.io/evalkit/bounties.json
 - Community Issues: https://api.github.com/repos/abhilashi/evalkit/issues?labels=evalkit-board&state=open
 
-## 5-Command Session-to-RL-Env Loop
+## 1-Command Session-to-RL-Env Loop
 ```bash
-npx github:abhilashi/evalkit install-skill --target auto
-evalkit sessions --repo .
-evalkit export --repo . --out ./evals/<slug>
-evalkit audit ./evals/<slug> --strict && evalkit verify ./evals/<slug> --runs 3
-evalkit bench ./evals/<slug> --agents claude,codex,gemini --trials 3
-evalkit export ./evals/<slug> --format harbor
+npx github:abhilashi/evalkit                                 # export + audit + verify latest session
+npx github:abhilashi/evalkit --format harbor                 # export as Harbor task
+npx github:abhilashi/evalkit ./evals --format harbor         # package folder into multi-task Harbor dataset
+npx github:abhilashi/evalkit bench ./evals/<slug> --agents claude,codex,gemini --trials 3
 ```
 
 ## Optional Blind Scorecard Sharing (Zero Code Exposed)

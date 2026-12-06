@@ -5,149 +5,57 @@
 
 **Export your coding agent sessions as verifiable RL environments.**
 
-When Claude Code, Codex, or Antigravity loops on a real bug in your codebase, `evalkit` turns that session into a self-contained, leak-free, `--network=none` RL environment: pinned base repo snapshot, Dockerfile, hidden fail-to-pass verifier, sanitized failure trajectory, and one-command export to **Harbor** (`task.toml` + `reward.txt`) or **Prime Intellect `verifiers`**.
+Turn any Claude Code, Codex, or Antigravity session into a leak-free, `--network=none` RL environment (base repo snapshot, Dockerfile, hidden verifier, scrubbed prompt, and failure trajectory) — ready for **Harbor**, **Prime Intellect `verifiers`**, or replaying rival models.
 
-Use exported environments to:
-- **Benchmark rival models** (`claude`, `codex`, `gemini`, or any custom harness) on the exact real-world bugs that tripped up your agent today.
-- **Build a private regression suite** from your own coding sessions to test prompt, skill, or harness changes.
-- **Feed RL post-training pipelines** (GRPO / RFT / SFT) with deterministic offline Docker verifiers and failure trajectories.
-
----
-
-## 30-Second Quickstart
-
-Install the CLI globally:
+## 1-Command Quickstart
 
 ```bash
-npm install -g github:abhilashi/evalkit
+npx github:abhilashi/evalkit
 ```
 
-Or install the universal Agent Skill (Claude Code, Codex, Antigravity, Cursor):
+That single command automatically:
+1. Finds your latest **Claude Code**, **Codex**, or **Antigravity** session (committed *or* uncommitted working-tree changes)
+2. Snapshots the clean base repo, strips `.env`/keys, extracts hidden tests, and drafts a leak-free `prompt.md` + `private/session-trajectory.json`
+3. Runs `audit` (secrets, PII, local paths, git-history leaks)
+4. Runs `verify` (proves base fails and gold passes 3/3)
+
+## Formats & Replay
 
 ```bash
-npx github:abhilashi/evalkit install-skill --target auto
+# Export your latest session directly to Harbor or Prime Intellect verifiers
+npx github:abhilashi/evalkit --format harbor
+npx github:abhilashi/evalkit --format verifiers
+
+# Package an entire folder of exported tasks into a lab-ready multi-task RL dataset
+npx github:abhilashi/evalkit ./evals --format harbor --verified-only --strict-audit
+
+# Replay rival coding agents on an exported environment
+npx github:abhilashi/evalkit bench ./evals/<task-id> --agents claude,codex,gemini --trials 3
 ```
 
-Then run inside any git repo after a debugging session:
-
+Prefer installing globally or as an Agent Skill?
 ```bash
-# 1. Discover recent Claude Code, Codex, and Antigravity sessions
-evalkit sessions
-
-# 2. Export the latest session (works on committed fixes OR uncommitted working-tree edits!)
-evalkit export
-
-# 3. Audit for secrets, PII, local paths, and prompt leaks
-evalkit audit ./evals/<task-id> --strict
-
-# 4. Prove offline determinism (base fails cleanly, gold patch passes 3/3)
-evalkit verify ./evals/<task-id> --runs 3
-
-# 5. Replay rival coding agents against the exact same task
-evalkit bench ./evals/<task-id> --agents claude,codex,gemini --trials 3
-
-# 6. Export to standard RL environment formats
-evalkit export ./evals/<task-id> --format harbor
-evalkit export ./evals/<task-id> --format verifiers
-```
-
-Or just tell your coding agent directly:
-> *"Export this session as a verified RL environment using evalkit."*
-
----
-
-## What `evalkit export` Captures Automatically
-
-`evalkit` natively discovers and parses local session logs from:
-- **Claude Code** (`~/.claude/projects/*/*.jsonl`)
-- **Codex** (`~/.codex/sessions/**/*.jsonl`)
-- **Antigravity** (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`)
-- **Any transcript file** (`evalkit export ./session.jsonl --repo .`, JSONL / JSON / Markdown)
-
-From a single session + git repo, `evalkit export` automatically:
-1. **Pins the clean base state:** Uses Codex's recorded starting commit hash, pre-session git history, or `HEAD -> working-tree` (when you haven't committed yet) to snapshot `environment/repo/` via `git archive` with a single-commit history and `.env`/keys stripped.
-2. **Drafts a leak-free `prompt.md`:** Extracts your opening task instructions from the session, strips local `/Users/...` paths and secrets, and filters verbatim patch lines.
-3. **Builds an offline verifier:** Separates changed/added test files into hidden `grading/tests/`, adopts the passing test command observed in your session into `grading/verify.sh`, and generates an offline `environment/Dockerfile`.
-4. **Captures failure telemetry:** Detects edit-thrash loops (files edited 3+ times) and repeated command failures to auto-populate `private/debrief.md` and a scrubbed `private/session-trajectory.json`.
-
-You can also export straight from a session to Harbor or `verifiers` in one shot:
-
-```bash
-evalkit export --source claude --format harbor --out ./rl-envs/my-task
-evalkit export --session a1b2c3d4 --format verifiers --out ./rl-envs/my-task-vf
+npm install -g github:abhilashi/evalkit          # then just run `evalkit`
+evalkit install-skill --target auto              # tell your agent: "Export this session with evalkit"
 ```
 
 ---
 
-## Export Formats (`--format`)
+## Output Formats
 
-### 1. `evalkit` (default)
-Verifiable bundle designed for `audit`, `verify`, `bench`, and downstream format conversion:
+| Format | Flag | What You Get | Run It With |
+| :--- | :--- | :--- | :--- |
+| **evalkit** | *(default)* | `eval.yaml`, `prompt.md`, `environment/`, hidden `grading/`, `private/gold.patch`, `private/session-trajectory.json` | `evalkit bench <dir>` |
+| **Harbor / Terminal-Bench 2.0** | `--format harbor` | `task.toml`, `instruction.md`, `environment/`, `solution/solve.sh`, `tests/test.sh` -> `/logs/verifier/reward.txt` | `harbor run --task <dir>` (or `--path <dataset>`) |
+| **Prime Intellect `verifiers`** | `--format verifiers` | `pyproject.toml`, `README.md`, `<pkg>.py` (`load_environment()` + `1.0`/`0.0` reward), bundled assets | `vf-eval <pkg>` / `python3 <pkg>.py --check-oracle` |
 
-```text
-<task-id>/
-├── eval.yaml                  # Task metadata, stack tags, timeouts, & session provenance
-├── prompt.md                  # Clean problem statement shown to the agent (zero leaks)
-├── environment/
-│   ├── Dockerfile             # Reproducible offline image pinned at base_commit
-│   ├── repo/                  # Clean single-commit snapshot (zero future git leaks)
-│   └── mocks/                 # Offline stubs/fixtures for external APIs
-├── grading/                   # NEVER mounted during solve; injected read-only at grade time
-│   ├── verify.sh              # Executable entrypoint (exit 0 = pass, non-zero = fail)
-│   ├── tests/                 # Hidden fail-to-pass + regression tests
-│   └── rubric.yaml            # Weighted criteria for partial-credit / judge grading
-└── private/                   # Never mounted during solve
-    ├── gold.patch             # Code-only reference fix
-    ├── debrief.md             # Auto-extracted failure loops, models, & root-cause notes
-    ├── session-trajectory.json # Sanitized step-by-step trajectory & failure signals
-    ├── verify-report.json     # Signed determinism run telemetry & bundle SHA-256
-    └── bench-report.json      # Per-trial agent benchmark results & diffs
-```
-
-### 2. `harbor` (`--format harbor`)
-Ready-to-run [Harbor](https://harborframework.com) / Terminal-Bench 2.0 RL task directory:
-
-```text
-<task-id>-harbor/
-├── task.toml                  # schema_version = "1.4", [metadata], [environment], [agent], [verifier]
-├── instruction.md             # Clean agent prompt
-├── environment/               # Offline Dockerfile + repo snapshot + mocks
-├── solution/
-│   ├── solve.sh               # Executable oracle script
-│   └── gold.patch             # Reference patch
-└── tests/
-    ├── test.sh                # Runs verify.sh and writes 1 or 0 to /logs/verifier/reward.txt
-    ├── verify.sh              # Underlying deterministic test runner
-    └── tests/                 # Hidden fail-to-pass tests
-```
-
-Run directly with Harbor:
-```bash
-harbor run --task ./rl-envs/<task-id>-harbor --agent <agent>
-```
-
-### 3. `verifiers` (`--format verifiers`)
-Installable Python package compatible with Prime Intellect [`verifiers`](https://github.com/PrimeIntellect-ai/verifiers):
-
-```text
-<task-id>-verifiers/
-├── pyproject.toml             # hatchling + verifiers>=0.1.0 + datasets
-├── README.md                  # Reward contract & usage
-├── <pkg_name>.py              # load_environment() + Docker/local reward verifier (1.0 / 0.0)
-├── assets/                    # prompt.md, environment/, grading/
-└── oracle/gold.patch          # Reference patch for local --check-oracle self-check
-```
-
-Self-check the Python verifier locally (proves base = `0.0`, oracle = `1.0`):
-```bash
-python3 ./rl-envs/<task-id>-verifiers/<pkg_name>.py --check-oracle
-```
+Passing a directory of multiple bundles (like `./examples` or `./evals`) automatically packages a **multi-task dataset** with `dataset.toml` / single-package `verifiers` suite + a QA & difficulty-calibration `manifest.json` (`--strict-audit`, `--verified-only`, `--require-ip`, `--max-pass-rate 0.6`).
 
 ---
 
 ## Included Showcase Environments (`examples/`)
 
-Every example in [`examples/`](examples/) is audited (`--strict`), verified (`base` fails, `gold.patch` passes 3/3), and validated on every CI run:
+Every example in [`examples/`](examples/) is audited (`--strict`) and verified (`base` fails, `gold.patch` passes 3/3) on every CI run:
 
 | Environment | Stack | Failure Mode |
 | :--- | :--- | :--- |
@@ -155,87 +63,43 @@ Every example in [`examples/`](examples/) is audited (`--strict`), verified (`ba
 | [`jwt-session-rotation-race`](examples/jwt-session-rotation-race) | `node`, `javascript`, `auth`, `security` | Concurrent multi-tab refresh grace window vs. 2-hop ancestor replay triggering family-wide theft revocation |
 | [`rate-limiter-sliding-window`](examples/rate-limiter-sliding-window) | `node`, `javascript`, `api`, `rate-limiting` | 2x fixed-window boundary bursts, exact `retryAfterMs`, clock jitter ordering, and bounded idle-key eviction |
 
-Benchmark your agents or export any example to Harbor / `verifiers`:
-
+Try packaging all 3 examples into a Harbor dataset or `verifiers` suite right now:
 ```bash
-evalkit bench ./examples/jwt-session-rotation-race --agents claude,codex,gemini --trials 3
-evalkit export ./examples/jwt-session-rotation-race --format harbor --out ./rl-envs/jwt-harbor
-evalkit export ./examples/jwt-session-rotation-race --format verifiers --out ./rl-envs/jwt-vf
+npx github:abhilashi/evalkit ./examples --format harbor --out /tmp/showcase-harbor
 ```
 
 ---
 
-## Full CLI Reference
-
-### Core Session-to-RL-Env Pipeline
+<details>
+<summary><strong>Advanced commands & options</strong> (sessions, git mining, packing, vault intake)</summary>
 
 ```bash
-# List recent coding agent sessions (prioritizing the current git repo)
-evalkit sessions [--repo .] [--source all|claude|codex|antigravity] [--limit 12] [--json]
+# List recent local Claude Code, Codex, and Antigravity sessions
+evalkit sessions [--repo .] [--source all|claude|codex|antigravity]
 
-# Export latest session (or specific file/prefix, or existing bundle) into an RL environment
-evalkit export [session-file|bundle-dir] \
-  [--session <id-prefix>] \
-  [--source all|claude|codex|antigravity] \
-  [--repo <path>] \
-  [--from <base-ref>] [--to <fix-ref|working-tree>] \
-  [--format evalkit|harbor|verifiers] \
-  [--out <dir>] [--force]
+# Export a specific session ID prefix or transcript file
+evalkit --session <id-prefix> [--format evalkit|harbor|verifiers]
+evalkit ./path/to/session.jsonl --repo .
 
-# Scan for API keys, credentials, local user paths, git-history leaks, and prompt leaks
+# Run individual pipeline stages manually
 evalkit audit ./evals/<task-id> --strict
+evalkit verify ./evals/<task-id> --runs 3          # or --mode local
+evalkit bench ./evals/<task-id> --cmd "my-agent=python run.py {prompt_file}" --agents oracle,noop
 
-# Prove offline determinism: base fails, gold patch passes N/N runs
-evalkit verify ./evals/<task-id> --runs 3
-# Fast local iteration without Docker:
-evalkit verify ./evals/<task-id> --mode local --runs 3
-
-# Benchmark installed coding agents or any custom command in an isolated copy of base_commit
-evalkit bench ./evals/<task-id> --agents claude,codex,gemini --trials 3
-evalkit bench ./evals/<task-id> --cmd "my-agent=python run_agent.py {prompt_file}" --agents oracle,noop
-```
-
-### Mining Git History (Without a Session Log)
-
-Have an older repo with gnarly bugfix commits? Mine and initialize directly from git:
-
-```bash
+# Mine and initialize directly from git history (without a session log)
 evalkit mine --repo ./my-app --top 8
-evalkit init --repo ./my-app --from HEAD~1 --to HEAD --out ./evals/webhook-race
-```
+evalkit init --repo ./my-app --from HEAD~1 --to HEAD --out ./evals/my-task
 
-### Packing, Blind Scorecards & Optional Vault Intake
-
-Package a verified environment into a checksummed `.evalkit.tar.gz` archive + zero-code blind scorecard (`card.json`):
-
-```bash
+# Pack checksummed archive + zero-code blind scorecard (card.json)
 evalkit pack ./evals/<task-id> --attest-ip --license private-vault
 evalkit estimate ./evals/<task-id>
 evalkit publish ./evals/<task-id> --dry-run
 evalkit submit ./evals/<task-id> --dry-run
 ```
 
-A minimal Cloudflare Worker + R2 intake endpoint ships in [`vault-worker/`](vault-worker/) if you want to host your own private environment vault.
+A minimal Cloudflare Worker + R2 intake endpoint ships in [`vault-worker/`](vault-worker/) for self-hosted environment collection.
 
----
-
-## Roadmap Status
-
-- **v0.1 - v0.3:** CLI + universal Agent Skill + Open Bundle Spec + secret/leak auditing + offline Docker/local verification + multi-agent `bench` runner + CI-verified showcase environments.
-- **v0.4 - v0.6:** Signal Score estimator, strict blind scorecards (`card.json`), static leaderboard generator (`docs/`), and deployable Cloudflare Worker vault intake.
-- **v0.7 (Shipped):** Native session discovery (`evalkit sessions`) and session-to-RL-environment export (`evalkit export`) for Claude Code, Codex, Antigravity, and generic transcripts; uncommitted working-tree diff capture; automatic prompt/debrief/trajectory synthesis with PII & secret scrubbing; and native **Harbor** (`--format harbor`) and **Prime Intellect `verifiers`** (`--format verifiers`) RL environment exporters.
-
----
-
-## Local Development
-
-```bash
-git clone https://github.com/abhilashi/evalkit.git
-cd evalkit
-npm install
-npm test
-npm link
-```
+</details>
 
 ## License
 

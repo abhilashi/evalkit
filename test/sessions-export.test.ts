@@ -517,3 +517,235 @@ test("Antigravity session discovery + existing bundle -> Prime Intellect verifie
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("multi-task RL dataset export: examples/ -> Harbor dataset + multi-task verifiers suite (3/3 live oracle) + quality gates", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "evalkit-dataset-export-"));
+  const examplesDir = path.join(PROJECT_ROOT, "examples");
+  const harborDatasetOut = path.join(tmpRoot, "showcase-harbor");
+  const vfDatasetOut = path.join(tmpRoot, "showcase-verifiers");
+  const gatedSrcDir = path.join(tmpRoot, "gated-bundles");
+  const gatedOutDir = path.join(tmpRoot, "gated-harbor");
+
+  try {
+    // 1. Export all 3 showcase bundles into a single Harbor dataset
+    const harborRes = runCli([
+      "export",
+      examplesDir,
+      "--format",
+      "harbor",
+      "--name",
+      "showcase-harbor",
+      "--strict-audit",
+      "--verified-only",
+      "--out",
+      harborDatasetOut,
+      "--json",
+    ]);
+    assert.equal(harborRes.status, 0, `${harborRes.stdout}\n${harborRes.stderr}`);
+    const harborJson = JSON.parse(harborRes.stdout);
+    assert.equal(harborJson.mode, "dataset");
+    assert.equal(harborJson.format, "harbor");
+    assert.equal(harborJson.manifest.summary.total_tasks, 3);
+    assert.equal(harborJson.manifest.summary.verified_tasks, 3);
+    assert.equal(harborJson.manifest.summary.audit_strict_passed, 3);
+    assert.equal(fs.existsSync(path.join(harborDatasetOut, "dataset.toml")), true);
+    assert.equal(fs.existsSync(path.join(harborDatasetOut, "manifest.json")), true);
+    assert.equal(
+      fs.existsSync(path.join(harborDatasetOut, "jwt-session-rotation-race", "task.toml")),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(harborDatasetOut, "rate-limiter-sliding-window", "tests", "test.sh")),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(harborDatasetOut, "stripe-webhook-idempotency", "solution", "solve.sh")),
+      true
+    );
+
+    // 2. Export all 3 showcase bundles into ONE multi-task Prime Intellect verifiers Python package & run live --check-oracle
+    const vfRes = runCli([
+      "export",
+      examplesDir,
+      "--format",
+      "verifiers",
+      "--name",
+      "showcase-suite",
+      "--out",
+      vfDatasetOut,
+      "--json",
+    ]);
+    assert.equal(vfRes.status, 0, `${vfRes.stdout}\n${vfRes.stderr}`);
+    const vfJson = JSON.parse(vfRes.stdout);
+    assert.equal(vfJson.mode, "dataset");
+    assert.equal(vfJson.packageName, "showcase_suite");
+    assert.equal(vfJson.manifest.summary.total_tasks, 3);
+
+    const pySuitePath = path.join(vfDatasetOut, "showcase_suite.py");
+    assert.equal(fs.existsSync(pySuitePath), true);
+    const pyRun = spawnSync("python3", [pySuitePath, "--check-oracle", "--sandbox", "local"], {
+      cwd: vfDatasetOut,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.equal(pyRun.status, 0, `${pyRun.stdout}\n${pyRun.stderr}`);
+    assert.match(pyRun.stdout, /summary=3\/3/);
+
+    // 3. Test --max-pass-rate filtering & rl-sweet-spot difficulty calibration
+    fs.mkdirSync(gatedSrcDir, { recursive: true });
+    const sweetDir = path.join(gatedSrcDir, "jwt-session-rotation-race");
+    const satDir = path.join(gatedSrcDir, "rate-limiter-sliding-window");
+    fs.cpSync(path.join(examplesDir, "jwt-session-rotation-race"), sweetDir, { recursive: true });
+    fs.cpSync(path.join(examplesDir, "rate-limiter-sliding-window"), satDir, { recursive: true });
+
+    const sweetVerify = JSON.parse(
+      fs.readFileSync(path.join(sweetDir, "private", "verify-report.json"), "utf8")
+    ) as { bundle_sha256: string };
+    const satVerify = JSON.parse(
+      fs.readFileSync(path.join(satDir, "private", "verify-report.json"), "utf8")
+    ) as { bundle_sha256: string };
+
+    // Stamp sweetDir as 1/3 frontier pass rate (33.3% -> rl-sweet-spot)
+    fs.writeFileSync(
+      path.join(sweetDir, "private", "bench-report.json"),
+      JSON.stringify({
+        spec_version: "0.1",
+        id: "jwt-session-rotation-race",
+        benchmarked_at: new Date().toISOString(),
+        bundle_sha256: sweetVerify.bundle_sha256,
+        grade_sandbox: "local",
+        network_isolated_grading: false,
+        trials_per_agent: 3,
+        agents: [
+          {
+            agent: "claude",
+            passed: 1,
+            trials: 3,
+            pass_rate: 0.333,
+            avg_solve_ms: 1000,
+            avg_insertions: 10,
+            avg_deletions: 2,
+            results: [],
+          },
+        ],
+      })
+    );
+
+    // Stamp satDir as 3/3 frontier pass rate (100% -> saturated, should be filtered out by --max-pass-rate 0.6)
+    fs.writeFileSync(
+      path.join(satDir, "private", "bench-report.json"),
+      JSON.stringify({
+        spec_version: "0.1",
+        id: "rate-limiter-sliding-window",
+        benchmarked_at: new Date().toISOString(),
+        bundle_sha256: satVerify.bundle_sha256,
+        grade_sandbox: "local",
+        network_isolated_grading: false,
+        trials_per_agent: 3,
+        agents: [
+          {
+            agent: "claude",
+            passed: 3,
+            trials: 3,
+            pass_rate: 1,
+            avg_solve_ms: 1000,
+            avg_insertions: 10,
+            avg_deletions: 2,
+            results: [],
+          },
+        ],
+      })
+    );
+
+    const gatedRes = runCli([
+      "export",
+      gatedSrcDir,
+      "--format",
+      "harbor",
+      "--max-pass-rate",
+      "0.6",
+      "--out",
+      gatedOutDir,
+      "--json",
+    ]);
+    assert.equal(gatedRes.status, 0, `${gatedRes.stdout}\n${gatedRes.stderr}`);
+    const gatedJson = JSON.parse(gatedRes.stdout);
+    assert.equal(gatedJson.manifest.summary.total_tasks, 1);
+    assert.equal(gatedJson.manifest.summary.skipped_tasks, 1);
+    assert.equal(gatedJson.manifest.tasks[0].id, "jwt-session-rotation-race");
+    assert.equal(gatedJson.manifest.tasks[0].difficulty_bucket, "rl-sweet-spot");
+    assert.equal(gatedJson.manifest.summary.difficulty_distribution["rl-sweet-spot"], 1);
+    assert.equal(gatedJson.manifest.skipped[0].id, "rate-limiter-sliding-window");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("1-command bare `evalkit` runs export + audit + verify in a single shot and rejects unknown paths", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "evalkit-one-cmd-"));
+  const repoDir = path.join(tmpRoot, "ttl-cache-app");
+  const fakeClaudeDir = path.join(tmpRoot, "claude-projects");
+  const outDir = path.join(tmpRoot, "one-cmd-env");
+
+  try {
+    createCacheBugRepo(repoDir);
+    applyCacheFixToWorktree(repoDir);
+
+    const encodedSlug = path.resolve(repoDir).replace(/[^A-Za-z0-9]/g, "-");
+    const projectSessionsDir = path.join(fakeClaudeDir, encodedSlug);
+    fs.mkdirSync(projectSessionsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectSessionsDir, "sess-one-cmd.jsonl"),
+      [
+        {
+          type: "user",
+          sessionId: "sess-one-cmd",
+          cwd: repoDir,
+          timestamp: "2026-12-06T09:00:00.000Z",
+          message: {
+            role: "user",
+            content:
+              "Fix TtlLruCache so expired entries are evicted at exact expiresAt <= now, get() refreshes LRU recency, set() evicts the least-recently-used live key above maxEntries, and size() ignores expired items.",
+          },
+        },
+        {
+          type: "assistant",
+          sessionId: "sess-one-cmd",
+          cwd: repoDir,
+          timestamp: "2026-12-06T09:00:10.000Z",
+          message: {
+            role: "assistant",
+            model: "claude-opus-4-6",
+            content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "node --test" } }],
+          },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+      "utf8"
+    );
+
+    const env = {
+      EVALKIT_CLAUDE_DIR: fakeClaudeDir,
+      EVALKIT_CODEX_DIR: path.join(tmpRoot, "no-codex"),
+      EVALKIT_ANTIGRAVITY_DIR: path.join(tmpRoot, "no-ag"),
+    };
+
+    // Bare `evalkit` (no `export` subcommand!) exports + audits + verifies in ONE command
+    const res = runCli(["--repo", repoDir, "--out", outDir, "--mode", "local", "--json"], { env });
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+    const outJson = JSON.parse(res.stdout);
+    assert.equal(outJson.format, "evalkit");
+    assert.equal(outJson.audit.passed, true);
+    assert.equal(outJson.audit.errors, 0);
+    assert.equal(outJson.audit.warnings, 0);
+    assert.equal(outJson.verify.passed, true);
+    assert.equal(fs.existsSync(path.join(outDir, "private", "verify-report.json")), true);
+
+    // Unknown command / non-existent path must fail cleanly instead of silently exporting
+    const badRes = runCli(["totally-nonexistent-cmd"], { env });
+    assert.equal(badRes.status, 1);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

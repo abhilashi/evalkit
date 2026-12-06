@@ -18,17 +18,13 @@ You are helping a developer export a coding agent session (or a real git bugfix 
 
 ## Step-by-Step Workflow
 
-### Step 1: Discover and Export the Session (Primary Path)
-Check recent sessions for the current repository:
+### Step 1: Export the Session in One Command (Primary Path)
+Run `evalkit` inside the repository (works for both committed fixes and uncommitted working-tree edits — automatically exports, audits, and verifies):
 ```bash
+evalkit --repo . --out ./evals/<slug>
+# Or list/pick a specific session:
 evalkit sessions --repo .
-```
-Export the latest session (works both when the fix is committed AND when it is still uncommitted in the working tree):
-```bash
-evalkit export --repo . --out ./evals/<slug>
-# Or target a specific session prefix / transcript file:
-evalkit export --session <id-prefix> --repo . --out ./evals/<slug>
-evalkit export ./path/to/session.jsonl --repo . --out ./evals/<slug>
+evalkit --session <id-prefix> --repo . --out ./evals/<slug>
 ```
 
 **Fallback (no session log / mining an older repo):**
@@ -86,6 +82,10 @@ evalkit export ./evals/<slug> --format harbor --out ./rl-envs/<slug>-harbor
 
 # Prime Intellect verifiers Python package (pyproject.toml, <pkg>.py, deterministic 1.0/0.0 reward)
 evalkit export ./evals/<slug> --format verifiers --out ./rl-envs/<slug>-verifiers
+
+# Package an entire folder of verified bundles into a multi-task Harbor dataset or verifiers suite:
+evalkit export ./evals --format harbor --name my-suite --strict-audit --verified-only --max-pass-rate 0.6
+evalkit export ./evals --format verifiers --name my-suite --strict-audit --verified-only
 ```
 
 ### Step 7: Optional Packing & Blind Scorecard

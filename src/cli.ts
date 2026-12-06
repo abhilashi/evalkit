@@ -18,62 +18,87 @@ import { runSubmit } from "./commands/submit.js";
 import { runInstallSkill } from "./commands/install-skill.js";
 import { c, printFail } from "./utils/format.js";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
-function printHelp(): void {
+function printHelp(all = false): void {
   console.log(`
 ${c.bold("evalkit")} ${c.dim(`v${VERSION}`)} — Export your coding agent sessions as verifiable RL environments.
 
-${c.bold("USAGE")}
-  evalkit <command> [options]
+${c.bold("QUICKSTART (1 COMMAND)")}
+  evalkit                                          Export, audit, and verify your latest session
+  evalkit --format harbor                          Export directly as a Harbor / Terminal-Bench task
+  evalkit --format verifiers                       Export directly as a Prime Intellect verifiers pkg
+  evalkit ./evals --format harbor                  Package a folder of tasks into a multi-task RL dataset
 
-${c.bold("CORE WORKFLOW")}
-  ${c.cyan("sessions")}       Discover recent Claude Code, Codex, and Antigravity sessions
-  ${c.cyan("export")}         Export a session (or bundle) as an evalkit, Harbor, or verifiers RL environment
-  ${c.cyan("audit")}          Scan an environment for secrets, PII, git-history leaks, and prompt leaks
-  ${c.cyan("verify")}         Prove determinism offline (base fails, gold passes 3/3 under --network=none)
-  ${c.cyan("bench")}          Replay & benchmark coding agents (claude, codex, gemini, custom) against an environment
-
-${c.bold("ADDITIONAL COMMANDS")}
-  ${c.cyan("install-skill")}  Install the universal Agent Skill (Antigravity, Claude Code, Cursor, Codex)
-  ${c.cyan("mine")}           Scan git history to rank high-signal bugfix/feature commits
-  ${c.cyan("init")}           Snapshot a git commit range directly into an evalkit bundle
-  ${c.cyan("pack")}           Validate, attest IP ownership, generate blind scorecard (card.json) + .tar.gz
-  ${c.cyan("estimate")}       Compute Signal Score (0–100) and environment quality tier
-  ${c.cyan("publish")}        Publish a strict blind scorecard (zero code/prompts) to a board or Gist
-  ${c.cyan("leaderboard")}    Generate a static interactive HTML/JSON board from local bundles
-  ${c.cyan("bounties")}       List open environment challenges & bounties
-  ${c.cyan("submit")}         Submit a blind scorecard or packed archive to a vault endpoint
-
-${c.bold("EXAMPLES")}
-  evalkit sessions
-  evalkit export                                                # latest session -> evalkit RL env
-  evalkit export --format harbor                                # latest session -> Harbor task
-  evalkit export ./evals/my-task --format verifiers             # bundle -> Prime Intellect verifiers pkg
-  evalkit audit ./evals/my-task --strict
-  evalkit verify ./evals/my-task --runs 3
-  evalkit bench ./evals/my-task --agents claude,codex,gemini --trials 3
-
-Run ${c.dim("evalkit <command> --help")} for command-specific flags.
+${c.bold("COMMANDS")}
+  ${c.cyan("evalkit")}        Export + audit + verify your latest coding session (default)
+  ${c.cyan("sessions")}       List recent Claude Code, Codex, and Antigravity sessions
+  ${c.cyan("bench")}          Replay rival models (claude, codex, gemini) on an exported environment
 `);
+
+  if (all) {
+    console.log(`${c.bold("ALL COMMANDS")}
+  ${c.cyan("export")}         Export a session, bundle, or folder (--format evalkit|harbor|verifiers)
+  ${c.cyan("audit")}          Scan an environment for secrets, PII, git-history leaks, and prompt leaks
+  ${c.cyan("verify")}         Run deterministic base-fail + 3x gold-pass verification
+  ${c.cyan("install-skill")}  Install the universal Agent Skill (Claude Code, Codex, Antigravity, Cursor)
+  ${c.cyan("mine")}           Scan git history to rank high-signal bugfix commits
+  ${c.cyan("init")}           Snapshot a git commit range directly into an evalkit bundle
+  ${c.cyan("pack")}           Generate blind scorecard (card.json) + checksummed .tar.gz archive
+  ${c.cyan("estimate")}       Compute Signal Score (0–100) and difficulty tier
+  ${c.cyan("publish")}        Publish a strict blind scorecard (zero code/prompts)
+  ${c.cyan("leaderboard")}    Generate a static HTML/JSON catalog from local bundles
+  ${c.cyan("bounties")}       List open environment challenges & bounties
+  ${c.cyan("submit")}         Submit a blind scorecard or archive to a vault endpoint
+`);
+  } else {
+    console.log(`Run ${c.dim("evalkit --help-all")} for all advanced subcommands.`);
+  }
 }
+
+const KNOWN_SUBCOMMANDS = new Set([
+  "sessions",
+  "export",
+  "mine",
+  "init",
+  "audit",
+  "verify",
+  "bench",
+  "estimate",
+  "value",
+  "pack",
+  "leaderboard",
+  "publish",
+  "share",
+  "bounties",
+  "submit",
+  "install-skill",
+]);
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  const cmd = argv[0];
+  const first = argv[0];
 
-  if (!cmd || cmd === "-h" || cmd === "--help") {
-    printHelp();
+  if (first === "-h" || first === "--help") {
+    printHelp(false);
     process.exitCode = 0;
     return;
   }
-  if (cmd === "-v" || cmd === "--version") {
+  if (first === "--help-all") {
+    printHelp(true);
+    process.exitCode = 0;
+    return;
+  }
+  if (first === "-v" || first === "--version") {
     console.log(VERSION);
     process.exitCode = 0;
     return;
   }
 
-  const subArgs = argv.slice(1);
+  // Zero-arg `evalkit` or `evalkit [flags|path]` defaults directly to 1-command export (+ auto audit & verify)
+  const isImplicitExport = !first || !KNOWN_SUBCOMMANDS.has(first);
+  const cmd = isImplicitExport ? "export" : first;
+  const subArgs = isImplicitExport ? argv : argv.slice(1);
 
   try {
     let exitCode = 0;
@@ -129,9 +154,17 @@ async function main(): Promise<void> {
             to: { type: "string" },
             out: { type: "string", short: "o" },
             id: { type: "string" },
+            name: { type: "string" },
             category: { type: "string", default: "bugfix" },
             format: { type: "string", default: "evalkit" },
             "no-extract-tests": { type: "boolean", default: false },
+            "verified-only": { type: "boolean", default: false },
+            "strict-audit": { type: "boolean", default: false },
+            "require-ip": { type: "boolean", default: false },
+            "max-pass-rate": { type: "string" },
+            verify: { type: "boolean", default: false },
+            "no-verify": { type: "boolean", default: false },
+            mode: { type: "string", default: "auto" },
             force: { type: "boolean", short: "f", default: false },
             json: { type: "boolean", default: false },
             help: { type: "boolean", short: "h", default: false },
@@ -139,7 +172,7 @@ async function main(): Promise<void> {
         });
         if (values.help) {
           console.log(
-            "Usage: evalkit export [session-file|bundle-dir] [--session <id-prefix>] [--source all|claude|codex|antigravity] [--repo <path>] [--from <ref>] [--to <ref|working-tree>] [--format evalkit|harbor|verifiers] [--out <dir>] [--id <slug>] [--category bugfix|feature|refactor|migration|perf] [--no-extract-tests] [--force] [--json]"
+            "Usage: evalkit export [session-file|bundle-dir|bundles-dir] [--session <id-prefix>] [--source all|claude|codex|antigravity] [--repo <path>] [--from <ref>] [--to <ref|working-tree>] [--format evalkit|harbor|verifiers] [--out <dir>] [--id <slug>] [--name <dataset-name>] [--category bugfix|feature|refactor|migration|perf] [--verified-only] [--strict-audit] [--require-ip] [--max-pass-rate <0..1>] [--no-extract-tests] [--force] [--json]"
           );
           process.exitCode = 0;
           return;
@@ -171,6 +204,17 @@ async function main(): Promise<void> {
           );
         }
 
+        const maxPassRate =
+          values["max-pass-rate"] !== undefined
+            ? Number.parseFloat(values["max-pass-rate"])
+            : undefined;
+        if (
+          maxPassRate !== undefined &&
+          (Number.isNaN(maxPassRate) || maxPassRate < 0 || maxPassRate > 1)
+        ) {
+          throw new Error('--max-pass-rate must be a number between 0 and 1 (e.g., 0.6).');
+        }
+
         exitCode = runExport({
           target: positionals[0],
           sessionPrefix: values.session,
@@ -180,10 +224,18 @@ async function main(): Promise<void> {
           to: values.to,
           out: values.out,
           id: values.id,
+          name: values.name,
           category,
           format: values.format as ExportFormat,
           extractTests: !values["no-extract-tests"],
-          force: values.force,
+          verifiedOnly: values["verified-only"],
+          strictAudit: values["strict-audit"],
+          requireIp: values["require-ip"],
+          maxPassRate,
+          autoCheck: (isImplicitExport || values.verify) && !values["no-verify"],
+          verifyMode:
+            values.mode === "docker" || values.mode === "local" ? values.mode : "auto",
+          force: values.force || isImplicitExport,
           json: values.json,
         });
         break;

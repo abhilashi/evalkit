@@ -7,7 +7,10 @@ import type { ParsedSession, SessionSource } from "../sessions/types.js";
 import { discoverSessions, findSessionByPrefix } from "../sessions/discover.js";
 import { parseSessionFile } from "../sessions/parsers.js";
 import { sanitizeSessionText } from "../sessions/sanitize.js";
-import { exportToHarbor, exportToVerifiers } from "../exporters/index.js";
+import { exportDataset, exportToHarbor, exportToVerifiers, findChildBundleDirs } from "../exporters/index.js";
+import { auditBundle } from "./audit.js";
+import { runVerify } from "./verify.js";
+import { isDockerAvailable } from "../utils/exec.js";
 import {
   assertGitRepo,
   exportCleanSnapshot,
@@ -36,9 +39,16 @@ export interface ExportOptions {
   to?: string;
   out?: string;
   id?: string;
+  name?: string;
   category: TaskCategory;
   format: ExportFormat;
   extractTests: boolean;
+  verifiedOnly?: boolean;
+  strictAudit?: boolean;
+  requireIp?: boolean;
+  maxPassRate?: number;
+  autoCheck?: boolean;
+  verifyMode?: "auto" | "docker" | "local";
   force: boolean;
   json: boolean;
 }
@@ -566,6 +576,12 @@ ${
 export function runExport(options: ExportOptions): number {
   const targetAbs = options.target ? path.resolve(options.target) : null;
 
+  if (options.target && targetAbs && !fs.existsSync(targetAbs)) {
+    throw new Error(
+      `Unknown command or path not found: "${options.target}". Run \`evalkit --help\` for usage.`
+    );
+  }
+
   // MODE A: Target is an existing evalkit bundle -> convert to Harbor or Verifiers RL env
   if (targetAbs && fs.existsSync(targetAbs) && fs.statSync(targetAbs).isDirectory()) {
     const evalYamlPath = path.join(targetAbs, "eval.yaml");
@@ -611,6 +627,70 @@ export function runExport(options: ExportOptions): number {
       console.log("");
       return 0;
     }
+
+    // MODE A2: Target is a directory containing multiple child evalkit bundles -> multi-task RL dataset!
+    const childBundles = findChildBundleDirs(targetAbs);
+    if (childBundles.length > 0) {
+      if (options.format === "evalkit") {
+        throw new Error(
+          `Found ${childBundles.length} evalkit bundle(s) in ${targetAbs}. Pass --format harbor or --format verifiers to package them into a multi-task RL dataset.`
+        );
+      }
+
+      const datasetSlug = slugify(options.name || path.basename(targetAbs) || "evalkit-dataset");
+      const outDir = path.resolve(
+        options.out || path.join(process.cwd(), "rl-datasets", `${datasetSlug}-${options.format}`)
+      );
+
+      if (!options.json) {
+        printHeader(
+          `Packaging ${childBundles.length} bundle(s) -> ${options.format} RL dataset ("${datasetSlug}")`
+        );
+      }
+
+      const res = exportDataset({
+        sourceDir: targetAbs,
+        outDir,
+        format: options.format,
+        name: datasetSlug,
+        verifiedOnly: options.verifiedOnly,
+        strictAudit: options.strictAudit,
+        requireIp: options.requireIp,
+        maxPassRate: options.maxPassRate,
+        force: options.force,
+      });
+
+      if (options.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return 0;
+      }
+
+      const s = res.manifest.summary;
+      const d = s.difficulty_distribution;
+      printPass(`Exported ${s.total_tasks} task(s) to: ${res.outDir}`);
+      if (s.skipped_tasks > 0) {
+        for (const sk of res.manifest.skipped) {
+          printWarn(`Skipped ${sk.id}: ${sk.reason}`);
+        }
+      }
+      printInfo(
+        `QA summary: audit-strict=${s.audit_strict_passed}/${s.total_tasks}, verified=${s.verified_tasks}/${s.total_tasks} (docker-offline=${s.docker_offline_verified}), ip-attested=${s.ip_attested_tasks}/${s.total_tasks}`
+      );
+      printInfo(
+        `Difficulty calibration: rl-sweet-spot=${d["rl-sweet-spot"]}, frontier-hard=${d["frontier-hard"]}, moderate=${d.moderate}, saturated=${d.saturated}, unbenchmarked=${d.unbenchmarked}`
+      );
+      printInfo(`Manifest: ${res.manifestPath}`);
+      if (res.format === "harbor") {
+        printInfo(`Run with Harbor: ${c.bold(`harbor run --path "${res.outDir}" --agent <agent>`)}`);
+      } else {
+        printInfo(
+          `Self-check all tasks: ${c.bold(`python3 "${path.join(res.outDir, `${res.packageName}.py`)}" --check-oracle`)}`
+        );
+        printInfo(`Evaluate with verifiers: ${c.bold(`vf-eval ${res.packageName}`)}`);
+      }
+      console.log("");
+      return 0;
+    }
   }
 
   // MODE B: Export a coding agent session -> verifiable RL environment
@@ -642,16 +722,18 @@ export function runExport(options: ExportOptions): number {
     const discovered = discoverSessions({
       source: options.source,
       repoRoot: candidateRepo,
-      limit: 10,
+      limit: 25,
     });
     if (discovered.length === 0) {
       throw new Error(
-        "No coding agent sessions found locally. Pass a session file path (`evalkit export ./session.jsonl --repo .`) or run `evalkit init` on a git commit range."
+        "No coding agent sessions found locally. Pass a session file path (`evalkit ./session.jsonl --repo .`) or run `evalkit init` on a git commit range."
       );
     }
     const chosen = candidateRepo
-      ? discovered.find((s) => s.matchesRepo) ?? discovered[0]
-      : discovered[0];
+      ? discovered.find((s) => s.matchesRepo) ??
+        discovered.find((s) => Boolean(s.cwd && tryFindGitRepo(s.cwd))) ??
+        discovered[0]
+      : discovered.find((s) => Boolean(s.cwd && tryFindGitRepo(s.cwd))) ?? discovered[0];
     sessionFilePath = chosen.filePath;
     explicitSource = chosen.source;
   }
@@ -714,6 +796,54 @@ export function runExport(options: ExportOptions): number {
       quiet: options.json,
     });
 
+    // Optional 1-command auto audit + verify (enabled for bare `evalkit` or `--verify`)
+    let autoAuditSummary: { passed: boolean; errors: number; warnings: number } | undefined;
+    let autoVerifySummary: { passed: boolean; sandbox: string } | undefined;
+
+    if (options.autoCheck) {
+      const audit = auditBundle(built.outDir);
+      autoAuditSummary = {
+        passed: audit.passed,
+        errors: audit.errorCount,
+        warnings: audit.warningCount,
+      };
+      if (!options.json) {
+        if (audit.passed && audit.warningCount === 0) {
+          printPass("Audit passed (zero secrets, zero git leaks, zero prompt leaks)");
+        } else if (audit.passed) {
+          printWarn(`Audit passed with ${audit.warningCount} warning(s)`);
+        } else {
+          printWarn(`Audit flagged ${audit.errorCount} error(s) — refine prompt.md or scrub findings`);
+        }
+      }
+
+      const verifyMode =
+        options.verifyMode === "docker" || options.verifyMode === "local"
+          ? options.verifyMode
+          : isDockerAvailable()
+            ? "docker"
+            : "local";
+      try {
+        const verifyExit = runVerify({
+          bundleDir: built.outDir,
+          mode: verifyMode,
+          runs: 3,
+          keepImage: false,
+          json: false,
+          silent: true,
+        });
+        autoVerifySummary = {
+          passed: verifyExit === 0,
+          sandbox: verifyMode === "docker" ? "docker-offline" : "local",
+        };
+      } catch {
+        autoVerifySummary = {
+          passed: false,
+          sandbox: verifyMode === "docker" ? "docker-offline" : "local",
+        };
+      }
+    }
+
     if (options.json) {
       console.log(
         JSON.stringify(
@@ -741,6 +871,8 @@ export function runExport(options: ExportOptions): number {
             },
             detectedTestCommand: built.detectedTestCommand ?? null,
             autoPopulatedPrompt: built.autoPopulatedPrompt,
+            ...(autoAuditSummary ? { audit: autoAuditSummary } : {}),
+            ...(autoVerifySummary ? { verify: autoVerifySummary } : {}),
           },
           null,
           2
@@ -749,7 +881,7 @@ export function runExport(options: ExportOptions): number {
       return 0;
     }
 
-    if (built.secretErrors > 0) {
+    if (built.secretErrors > 0 && !options.autoCheck) {
       printWarn(
         `Initial secret scan found ${built.secretErrors} potential secret(s)! Run \`evalkit audit "${built.outDir}"\` to inspect and scrub them.`
       );
@@ -760,13 +892,23 @@ export function runExport(options: ExportOptions): number {
       printWarn("Session prompt was brief — fill in TODO sections in prompt.md before verifying");
     }
 
-    printHeader("Next steps");
-    printInfo(`RL environment created at: ${built.outDir}`);
-    printInfo(`1. Review ${c.bold("prompt.md")} against ${c.bold("grading/tests/")} and run ${c.bold(`evalkit audit "${built.outDir}" --strict`)}`);
-    printInfo(`2. Verify determinism (base fails, gold passes 3/3): ${c.bold(`evalkit verify "${built.outDir}" --runs 3`)}`);
-    printInfo(`3. Replay rival agents or convert for RL training:`);
-    printInfo(`   ${c.dim(`evalkit bench "${built.outDir}" --agents claude,codex,gemini --trials 3`)}`);
-    printInfo(`   ${c.dim(`evalkit export "${built.outDir}" --format harbor`)}`);
+    if (options.autoCheck && autoVerifySummary) {
+      if (autoVerifySummary.passed) {
+        printPass(
+          `Verified (${autoVerifySummary.sandbox}) — base fails cleanly, gold patch passes 3/3`
+        );
+      } else {
+        printWarn(
+          `Verification needs a fail-to-pass test in ${path.join(built.outDir, "grading/tests/")} (base must fail before gold.patch)`
+        );
+      }
+    }
+
+    printHeader("Ready");
+    printInfo(`RL environment: ${c.bold(built.outDir)}`);
+    printInfo(
+      `Optional: ${c.dim(`evalkit "${built.outDir}" --format harbor`)} · ${c.dim(`evalkit bench "${built.outDir}"`)}`
+    );
     console.log("");
     return 0;
   }

@@ -1,6 +1,6 @@
 {
   "name": "evalkit",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Export your coding agent sessions as verifiable, offline RL environments (evalkit, Harbor, verifiers).",
   "type": "module",
   "license": "MIT",
